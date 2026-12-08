@@ -618,6 +618,13 @@ class LessonPage extends StatefulWidget {
 
 class _LessonPageState extends State<LessonPage> {
   int tab = 0;
+
+  void _selectTab(int index) {
+    if (index == tab) return;
+    SystemSound.play(SystemSoundType.click);
+    setState(() => tab = index);
+  }
+
   @override
   Widget build(BuildContext context) {
     final lesson = widget.lesson;
@@ -636,28 +643,45 @@ class _LessonPageState extends State<LessonPage> {
         children: [
           Padding(
             padding: const EdgeInsets.all(12),
-            child: SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(
-                  value: 0,
-                  label: Text('ملخص'),
-                  icon: Icon(Icons.short_text),
-                ),
-                ButtonSegment(
-                  value: 1,
-                  label: Text('شرح'),
-                  icon: Icon(Icons.article_outlined),
-                ),
-                ButtonSegment(
-                  value: 2,
-                  label: Text('اختبار'),
-                  icon: Icon(Icons.quiz_outlined),
-                ),
-              ],
-              selected: {tab},
-              onSelectionChanged: (s) {
-                SystemSound.play(SystemSoundType.click);
-                setState(() => tab = s.first);
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                const sections = [
+                  ('ملخص', Icons.short_text),
+                  ('شرح', Icons.article_outlined),
+                  ('اختبار', Icons.quiz_outlined),
+                ];
+                final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+                if (constraints.maxWidth < 335 * scale) {
+                  return Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
+                      for (var i = 0; i < sections.length; i++)
+                        ChoiceChip(
+                          label: Text(sections[i].$1),
+                          selected: tab == i,
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          onSelected: (value) {
+                            if (value) _selectTab(i);
+                          },
+                        ),
+                    ],
+                  );
+                }
+                return SegmentedButton<int>(
+                  segments: [
+                    for (var i = 0; i < sections.length; i++)
+                      ButtonSegment(
+                        value: i,
+                        label: Text(sections[i].$1),
+                        icon: Icon(sections[i].$2),
+                      ),
+                  ],
+                  selected: {tab},
+                  onSelectionChanged: (selection) =>
+                      _selectTab(selection.single),
+                );
               },
             ),
           ),
@@ -725,7 +749,34 @@ class QuizView extends StatefulWidget {
 
 class _QuizViewState extends State<QuizView> {
   final Map<int, int> selected = {};
+
+  final _scroll = ScrollController();
   bool finished = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _finish(int questionCount) {
+    if (finished || selected.length != questionCount) return;
+    SystemSound.play(SystemSoundType.alert);
+    setState(() => finished = true);
+    // Results are inserted at the top; the submit button is at the bottom.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _scroll.jumpTo(0);
+      } else {
+        _scroll.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -736,7 +787,9 @@ class _QuizViewState extends State<QuizView> {
     final score = selected.entries
         .where((e) => questions[e.key]['answer'] == e.value)
         .length;
+    final colors = Theme.of(context).colorScheme;
     return ListView(
+      controller: _scroll,
       padding: const EdgeInsets.all(16),
       children: [
         if (finished)
@@ -744,15 +797,30 @@ class _QuizViewState extends State<QuizView> {
             padding: const EdgeInsets.all(16),
             margin: const EdgeInsets.only(bottom: 14),
             decoration: BoxDecoration(
-              color: const Color(0xFFE1A83A),
+              color: colors.primaryContainer,
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Text(
-              'نتيجتك: $score من ${questions.length}',
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
+            child: Semantics(
+              header: true,
+              liveRegion: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Integer interpolation keeps 0-9 in Arabic UI as well.
+                  Text(
+                    'نتيجتك: $score من ${questions.length}',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: colors.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'راجع شرح الإجابة أسفل كل سؤال.',
+                    style: TextStyle(color: colors.onPrimaryContainer),
+                  ),
+                ],
               ),
             ),
           ),
@@ -767,16 +835,14 @@ class _QuizViewState extends State<QuizView> {
               setState(() => selected[i] = v);
             },
           ),
-        FilledButton.icon(
-          onPressed: selected.length == questions.length
-              ? () {
-                  SystemSound.play(SystemSoundType.alert);
-                  setState(() => finished = true);
-                }
-              : null,
-          icon: const Icon(Icons.check_circle_outline),
-          label: const Text('إنهاء الاختبار وعرض الشرح'),
-        ),
+        if (!finished)
+          FilledButton.icon(
+            onPressed: selected.length == questions.length
+                ? () => _finish(questions.length)
+                : null,
+            icon: const Icon(Icons.check_circle_outline),
+            label: const Text('إنهاء الاختبار وعرض الشرح'),
+          ),
       ],
     );
   }
@@ -801,6 +867,11 @@ class _QuestionCard extends StatelessWidget {
         .map((e) => e.toString())
         .toList();
     final answer = data['answer'] as int? ?? -1;
+    final correct = selected == answer;
+    final palette = Theme.of(context).colorScheme;
+    final badgeColor = correct
+        ? palette.onSecondaryContainer
+        : palette.onErrorContainer;
     return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 14),
@@ -828,14 +899,41 @@ class _QuestionCard extends StatelessWidget {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: selected == answer
-                      ? const Color(0xFFE9F8F4)
-                      : const Color(0xFFFFF1F0),
+                  color: correct
+                      ? palette.secondaryContainer
+                      : palette.errorContainer,
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Text(
-                  'الإجابة الصحيحة: ${answer >= 0 && answer < options.length ? options[answer] : ''}\n${data['explanation'] ?? ''}',
-                  style: const TextStyle(height: 1.5),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          correct
+                              ? Icons.check_circle_outline
+                              : Icons.cancel_outlined,
+                          color: badgeColor,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            correct ? 'إجابتك صحيحة' : 'إجابتك غير صحيحة',
+                            style: TextStyle(
+                              color: badgeColor,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'الإجابة الصحيحة: ${answer >= 0 && answer < options.length ? options[answer] : ''}\n${data['explanation'] ?? ''}',
+                      style: TextStyle(color: badgeColor, height: 1.5),
+                    ),
+                  ],
                 ),
               ),
           ],
